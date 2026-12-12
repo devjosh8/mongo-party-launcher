@@ -7,7 +7,7 @@ config_version=5
 [application]
 
 config/name="Mongo Party Launcher"
-config/version="1.2.0"
+config/version="1.3.0"
 run/main_scene="res://launcher.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://icon.svg"
@@ -25,6 +25,7 @@ window/stretch/aspect="expand"
 [mongo_party]
 
 update/public_key=""
+update/launcher_public_key=""
 
 [rendering]
 

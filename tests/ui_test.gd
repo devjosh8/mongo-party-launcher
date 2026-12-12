@@ -24,6 +24,11 @@ func _run() -> void:
 	for s in ["1.2", "1.2.3.4", "+1.0.0", "1.0.0/..", "v1.0.0", ""]:
 		if U.is_valid_version(s):
 			print("FALSCH ungültige Version angenommen: ", s)
+	for date in ["2020-01-03T00:00:00", "2041-01-03T00:00:00"]:
+		if not "Uhr deines Rechners geht falsch (03.01.%s)" % date.left(4) in U._tls_help(Time.get_unix_time_from_datetime_string(date)):
+			print("FALSCH falsche Uhr nicht genannt: ", date)
+	if "geht falsch" in U._tls_help(Time.get_unix_time_from_datetime_string("2027-01-03T00:00:00")):
+		print("FALSCH richtige Uhr bemängelt")
 	print("REGELN geprüft")
 
 	var scene: Node = load("res://launcher.tscn").instantiate()
@@ -35,6 +40,9 @@ func _run() -> void:
 	print("START installiert=", scene._updater.installed_version(), " spielbar=", not scene._play_button.disabled)
 	print("STATUS ", scene._status_label.text.replace("\n", " | "))
 	await _play(scene)
+	scene._launcher_hint = "kaputt"
+	scene._set_result("Spiel ist da.", Color.WHITE)
+	print("HINWEIS ", scene._status_label.text.replace("\n", " | "))
 	print("ENDE")
 	quit()
 

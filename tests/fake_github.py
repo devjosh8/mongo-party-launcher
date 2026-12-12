@@ -6,22 +6,28 @@ Release-Dateien genauso um wie das echte GitHub:
 
   github.com/OWNER/NAME/releases/latest/download/F -> .../releases/download/TAG/F
       -> release-assets.githubusercontent.com/... -> Datei
+
+Das Launcher-Repo hat nur das Release mit dem festen Tag "latest" (self.launcher).
 """
 import socketserver
 import ssl
 import threading
 
 REPO = "/devjosh8/mongo-party/releases/"
+LAUNCHER = "/devjosh8/mongo-party-launcher/releases/download/latest/"
 
 
 class FakeGitHub:
     def __init__(self, cert, key):
         self.releases = {}      # tag -> {dateiname: bytes}
         self.latest = None
+        self.launcher = {}      # Release des Launchers: {dateiname: bytes}
         self.mode = ""          # Störung, siehe answer()
         self.log = []           # alle Anfragen: "host pfad" bzw. "KLARTEXT ..."
         self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.tls.load_cert_chain(cert, key)
+        self.bad_tls = {}       # host -> anderer ssl.SSLContext (Zertifikatsfehler)
+        self.connections = []   # host jeder Verbindung, auch der am Zertifikat gescheiterten
         outer = self
 
         class Handler(socketserver.BaseRequestHandler):
@@ -58,7 +64,8 @@ class FakeGitHub:
                 return
             host = first[1].rsplit(":", 1)[0]
             sock.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            with self.tls.wrap_socket(sock, server_side=True) as conn:
+            self.connections.append(host)
+            with self.bad_tls.get(host, self.tls).wrap_socket(sock, server_side=True) as conn:
                 while True:
                     line = self._head(conn).split("\r\n")[0].split(" ")
                     if len(line) < 2:
@@ -78,6 +85,17 @@ class FakeGitHub:
         def to(url):
             return 302, {"Location": url}, b"", False
         missing = (404, {}, b"Not Found", False)
+        if host == "github.com" and path.startswith(LAUNCHER):
+            name = path[len(LAUNCHER):]
+            if self.mode == "launcher-503":
+                return 503, {}, b"nope", False
+            if self.mode == "launcher-fremd":
+                return to("https://evil.example.org/" + name)
+            if self.mode == "launcher-spiel-repo":
+                return to("https://github.com%sdownload/%s/%s" % (REPO, self.latest, name))
+            if name not in self.launcher:
+                return missing
+            return to("https://release-assets.githubusercontent.com/github-production-release-asset/launcher/%s?sp=r" % name)
         if host == "github.com" and path.lower().startswith(REPO):
             rest = path[len(REPO):].split("/")
             if rest[:2] == ["latest", "download"] and len(rest) == 3:
@@ -106,8 +124,8 @@ class FakeGitHub:
                           % (rest[1], rest[2]))
         if host == "release-assets.githubusercontent.com":
             tag, name = path.split("/")[-2:]
-            body = self.releases.get(tag, {}).get(name)
+            body = (self.launcher if tag == "launcher" else self.releases.get(tag, {})).get(name)
             if body is not None:
                 return 200, {"Content-Type": "application/octet-stream"}, body, \
-                    self.mode == "paket-abbruch" and name.endswith(".zip")
+                    self.mode == ("launcher-abbruch" if tag == "launcher" else "paket-abbruch") and name.endswith(".zip")
         return missing

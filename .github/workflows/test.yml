@@ -1,0 +1,67 @@
+# Prüft jeden Pull Request: alle Tests unter Linux, dazu das Selbst-Update des Launchers als
+# echten Durchlauf unter Windows (die alte Fassung ersetzt sich, die neue startet). Nur
+# Leserechte, keine Secrets, kein Release; signiert wird mit Wegwerf-Schlüsseln.
+name: Tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Wie in release.yml
+  GODOT_VERSION: "4.7.2"
+  GODOT_BASE_URL: https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable
+  GODOT_ZIP_SHA512: 9aa00f7a605200940bce3027a567b782f49bd8e940dd06ae9e987bd65aee1b1467edd56ed84fcdcbdd44354bf613bdbb4e5d2913e925850368e150c59ed54c65
+  TEMPLATES_SHA512: ca4d71c4d7b81dfc15d1a98baa07534aa95b03fdda78a0075b06672e1648d2e5f40980c9adc28d23e1b92e732ee7bf3461997aa804af74ec2fcd7a93ccb84079
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Godot und Export-Vorlagen holen (Prüfsumme)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo godot.zip "$GODOT_BASE_URL/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          curl -fsSLo templates.tpz "$GODOT_BASE_URL/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          echo "$GODOT_ZIP_SHA512  godot.zip" | sha512sum -c -
+          echo "$TEMPLATES_SHA512  templates.tpz" | sha512sum -c -
+          unzip -q godot.zip
+          echo "GODOT=$RUNNER_TEMP/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
+          TPL="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$TPL"
+          unzip -q templates.tpz templates/linux_release.x86_64 templates/windows_release_x86_64.exe \
+            templates/windows_release_x86_64_console.exe templates/version.txt -d templates
+          cp templates/templates/* "$TPL/"
+
+      - name: Alle Tests
+        run: python3 tests/run_tests.py --paket "$RUNNER_TEMP/selbst-update"
+
+      - name: Testfassungen für Windows weitergeben
+        uses: actions/upload-artifact@v4
+        with:
+          name: selbst-update-test
+          path: ${{ runner.temp }}/selbst-update
+          retention-days: 1
+          compression-level: 0
+
+  windows:
+    needs: linux
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: selbst-update-test
+          path: ${{ runner.temp }}/selbst-update
+      # Nicht über bash: Das gibt unter Windows Sonderrechte weiter, mit denen gesperrte Ordner
+      # nicht richtig gesperrt sind. Spieler haben die nicht.
+      - name: Selbst-Update unter Windows
+        shell: pwsh
+        run: python tests/selbst_update.py "$env:RUNNER_TEMP/selbst-update"

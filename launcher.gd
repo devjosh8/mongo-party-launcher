@@ -1,13 +1,16 @@
 extends Control
-## Oberfläche des Launchers: zeigt installierte und neueste Version, installiert Updates
-## (Logik in updater.gd) und startet das Spiel als eigenen Prozess.
+## Oberfläche des Launchers: bringt erst sich selbst auf den neuesten Stand (self_updater.gd),
+## zeigt dann installierte und neueste Spielversion, installiert Updates (updater.gd) und
+## startet das Spiel als eigenen Prozess.
 ##
-## Updates kommen immer aus den GitHub-Releases des Spiels.
+## Updates kommen immer aus den GitHub-Releases des Launchers und des Spiels.
 ##
 ## Schalter: --auto-update prüft ohne Fenster, installiert bei Bedarf und beendet sich
-## (Exit-Code 0 = alles gut, 1 = Fehler).
+## (Exit-Code 0 = alles gut, 1 = Fehler). --selbsttest=VERSION beendet sich sofort (0 = der
+## Launcher läuft und hat diese Version); damit prüft ein alter Launcher den neuen.
 
 const Updater := preload("res://updater.gd")
+const SelfUpdater := preload("res://self_updater.gd")
 const TITLE_FONT := preload("res://assets/LuckiestGuy-Regular.ttf")
 const BACKGROUND := preload("res://assets/party.png")
 const GOLD := Color(1.0, 0.82, 0.2)
@@ -15,6 +18,9 @@ const ERROR_COLOR := Color(1.0, 0.55, 0.5)
 const OK_COLOR := Color(0.6, 1.0, 0.6)
 
 var _updater: Updater
+var _self_updater: SelfUpdater
+## Warum sich der Launcher nicht aktualisieren konnte (leer = alles gut).
+var _launcher_hint := ""
 var _installed_label: Label
 var _latest_label: Label
 var _notes_label: Label
@@ -30,12 +36,23 @@ var _busy := false
 
 
 func _ready() -> void:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--selbsttest="):
+			get_tree().quit(0 if arg.get_slice("=", 1) == Updater.launcher_version() else 1)
+			return
+	_self_updater = SelfUpdater.new()
+	if _self_updater.restore_original():
+		_self_updater.free()
+		get_tree().quit()
+		return
 	_updater = Updater.new()
-	add_child(_updater)
-	_updater.status_changed.connect(_set_status)
-	_updater.progress_changed.connect(_on_progress)
+	for updater: Updater in [_self_updater, _updater]:
+		add_child(updater)
+		updater.status_changed.connect(_set_status)
+		updater.progress_changed.connect(_on_progress)
 	_build_ui()
 	get_window().title = "Mongo Party Launcher " + Updater.launcher_version()
+	_self_updater.confirm_start.call_deferred()
 	if "--auto-update" in OS.get_cmdline_user_args():
 		_run_auto_update.call_deferred()
 	else:
@@ -44,41 +61,64 @@ func _ready() -> void:
 
 # --- Ablauf --------------------------------------------------------------------
 
-func _check_for_updates() -> void:
+func _check_for_updates(retry := false) -> void:
 	_set_busy(true)
 	_launcher_button.visible = false
+	if await _update_launcher(retry):
+		get_tree().quit()
+		return
 	var ok: bool = await _updater.check()
 	_set_busy(false)
 	_refresh_versions()
 	if not ok:
+		if _updater.manifest_too_new:
+			_launcher_button.visible = true
 		_show_offline_error()
 		return
 	var needed := _updater.required_launcher_version()
 	if not needed.is_empty():
 		_launcher_button.visible = true
-		_set_status("Dein Launcher ist zu alt (%s, nötig: %s). Lade bitte den neuen Launcher herunter."
-				% [Updater.launcher_version(), needed], ERROR_COLOR)
+		var text := "Dein Launcher ist zu alt (%s, nötig: %s). Lade bitte den neuen Launcher herunter." \
+				% [Updater.launcher_version(), needed]
 		if not _updater.installed_version().is_empty():
-			_status_label.text += " Die installierte Version kannst du trotzdem starten."
+			text += " Die installierte Version kannst du trotzdem starten."
+		_set_result(text, ERROR_COLOR)
 		return
 	if _updater.update_available():
 		_install_update()
 	else:
-		_set_status("Du hast die neueste Version. Viel Spaß!", OK_COLOR)
+		_set_result("Du hast die neueste Version. Viel Spaß!", OK_COLOR)
+
+
+## Bringt den Launcher selbst auf den neuesten Stand. true = ein neuer Launcher läuft jetzt,
+## dieser muss sich beenden. Scheitert es, geht es immer normal mit dem Spiel weiter.
+func _update_launcher(retry: bool) -> bool:
+	_launcher_hint = ""
+	if not _self_updater.possible():
+		return false
+	var ok: bool = await _self_updater.check()
+	if ok and not _self_updater.update_available():
+		return false
+	if ok:
+		_show_progress(true)
+		ok = await _self_updater.install(retry)
+		_show_progress(false)
+		if ok:
+			return true
+	_launcher_hint = _self_updater.last_error
+	_launcher_button.visible = not _self_updater.unreachable
+	return false
 
 
 func _install_update() -> void:
 	_set_busy(true)
-	_cancel_button.visible = true
-	_progress.visible = true
+	_show_progress(true)
 	var ok: bool = await _updater.install()
-	_cancel_button.visible = false
-	_progress.visible = false
-	_progress_label.text = ""
+	_show_progress(false)
 	_set_busy(false)
 	_refresh_versions()
 	if ok:
-		_set_status("Version %s ist installiert. Viel Spaß!" % _updater.installed_version(), OK_COLOR)
+		_set_result("Version %s ist installiert. Viel Spaß!" % _updater.installed_version(), OK_COLOR)
 	else:
 		_show_offline_error()
 
@@ -89,7 +129,7 @@ func _show_offline_error() -> void:
 		text += "\nEs ist noch keine Spielversion installiert. Versuche es später noch einmal."
 	else:
 		text += "\nDu kannst die installierte Version %s trotzdem spielen." % _updater.installed_version()
-	_set_status(text, ERROR_COLOR)
+	_set_result(text, ERROR_COLOR)
 
 
 func _on_play_pressed() -> void:
@@ -106,6 +146,15 @@ func _on_play_pressed() -> void:
 func _run_auto_update() -> void:
 	print("Launcher %s, Quelle: %s" % [Updater.launcher_version(), Updater.GAME_REPO])
 	print("Installiert: '%s'" % _updater.installed_version())
+	if await _update_launcher(false):
+		print("LAUNCHER-UPDATE OK: " + _self_updater.latest_version())
+		# Das Spiel-Update macht der neue Launcher; sein Ergebnis ist auch unseres.
+		while OS.is_process_running(_self_updater.new_pid):
+			await get_tree().create_timer(0.1).timeout
+		get_tree().quit(OS.get_process_exit_code(_self_updater.new_pid))
+		return
+	if not _launcher_hint.is_empty():
+		print("LAUNCHER-UPDATE FEHLER: " + _launcher_hint)
 	var ok: bool = await _updater.check()
 	if ok and not _updater.required_launcher_version().is_empty():
 		_updater.last_error = "Launcher zu alt, nötig: " + _updater.required_launcher_version()
@@ -147,6 +196,19 @@ func _set_busy(busy: bool) -> void:
 func _set_status(text: String, color: Color = Color.WHITE) -> void:
 	_status_label.text = text
 	_status_label.add_theme_color_override("font_color", color)
+
+
+## Ergebnis des Spiel-Updates, dazu der Hinweis, falls der Launcher sich nicht aktualisieren konnte.
+func _set_result(text: String, color: Color) -> void:
+	if not _launcher_hint.is_empty() and not _launcher_hint in text:
+		text += "\nLauncher-Update nicht möglich: " + _launcher_hint
+	_set_status(text, color)
+
+
+func _show_progress(on: bool) -> void:
+	_cancel_button.visible = on
+	_progress.visible = on
+	_progress_label.text = ""
 
 
 func _on_progress(done: int, total: int) -> void:
@@ -255,12 +317,14 @@ func _build_ui() -> void:
 	row.add_child(_update_button)
 	_retry_button = Button.new()
 	_retry_button.text = "Erneut prüfen"
-	_retry_button.pressed.connect(_check_for_updates)
+	_retry_button.pressed.connect(_check_for_updates.bind(true))
 	row.add_child(_retry_button)
 	_cancel_button = Button.new()
 	_cancel_button.text = "Abbrechen"
 	_cancel_button.visible = false
-	_cancel_button.pressed.connect(func() -> void: _updater.cancel())
+	_cancel_button.pressed.connect(func() -> void:
+		_self_updater.cancel()
+		_updater.cancel())
 	row.add_child(_cancel_button)
 	_launcher_button = Button.new()
 	_launcher_button.text = "Neuen Launcher herunterladen"
