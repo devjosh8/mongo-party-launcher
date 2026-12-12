@@ -1,24 +1,26 @@
 #!/usr/bin/env bash
 # Erzeugt das signierte Launcher-Manifest build/manifest.json zu den Zips in build/.
 #
-#   MONGO_PARTY_KEY=DATEI tools/sign_launcher.sh      (nach tools/build_launcher.sh)
+#   LAUNCHER_KEY=DATEI tools/sign_launcher.sh      (nach tools/build_launcher.sh)
 #
-# DATEI ist der private Signierschlüssel der Spiel-Releases. Er muss zum eingebauten
-# öffentlichen Schlüssel passen, sonst bricht das Skript ab: Ein Launcher nimmt nur Updates
-# an, die dazu passen.
+# DATEI ist der private Signierschlüssel der LAUNCHER-Releases, nicht der des Spiels. Er muss
+# zum eingebauten öffentlichen Launcher-Schlüssel (--launcher-key) passen, sonst bricht das
+# Skript ab: Ein Launcher nimmt nur Selbst-Updates an, die dazu passen.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/build"
-KEY="${MONGO_PARTY_KEY:-$HOME/.config/mongo-party/release_key.pem}"
+KEY="${LAUNCHER_KEY:-$HOME/.config/mongo-party/launcher_key.pem}"
 
 die() { echo "FEHLER: $*" >&2; exit 1; }
 
 [ -f "$KEY" ] || die "Kein Schlüssel ($KEY)."
 rm -f "$OUT/manifest.json"
 PUBLIC="$(openssl pkey -in "$KEY" -passin pass: -pubout 2>/dev/null)" || die "Der private Schlüssel ist nicht lesbar (PEM)."
-[ "$PUBLIC" = "$(openssl pkey -pubin -in "$OUT/public_key.pem")" ] \
-	|| die "Der private Schlüssel passt nicht zum eingebauten öffentlichen (LAUNCHER_PUBLIC_KEY)."
+[ "$PUBLIC" != "$(openssl pkey -pubin -in "$OUT/public_key.pem")" ] \
+	|| die "Das ist der Schlüssel des Spiels. Launcher-Releases signiert ein eigener Schlüssel (LAUNCHER_RELEASE_KEY)."
+[ "$PUBLIC" = "$(openssl pkey -pubin -in "$OUT/launcher_public_key.pem")" ] \
+	|| die "Der private Schlüssel passt nicht zum eingebauten öffentlichen Launcher-Schlüssel (LAUNCHER_SELF_PUBLIC_KEY)."
 
 # Format: README, Abschnitt „Spiel-Release: Dateien und Manifest“.
 python3 - "$OUT" "$(python3 "$ROOT/tools/launcher_helper.py" get-setting "$ROOT/project.godot" application config/version)" "$KEY" <<'PY'

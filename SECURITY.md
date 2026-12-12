@@ -6,10 +6,12 @@ Quelle, sondern nur der **Unterschrift** des Herausgebers (Josh).
 
 ## Was geprüft wird
 
-- **Unterschrift:** Der öffentliche Schlüssel ist beim Bauen fest eingebaut. Ein Manifest ohne
-  gültige Signatur (RSA, SHA-256) wird verworfen. Der private Schlüssel liegt auf Joshs
-  Rechner und als Secret `RELEASE_KEY` im Spiel-Repo und im Launcher-Repo (nur für Releases vom
-  Branch `main`), nie in einem Repo selbst.
+- **Unterschrift:** Zwei öffentliche Schlüssel sind beim Bauen fest eingebaut, einer für das
+  Spiel, einer für den Launcher selbst. Ein Manifest ohne gültige Signatur (RSA, SHA-256) mit dem
+  jeweils passenden Schlüssel wird verworfen. Die privaten Schlüssel liegen auf Joshs Rechner und
+  getrennt als Secret: der des Spiels (`RELEASE_KEY`) nur im Spiel-Repo, der des Launchers
+  (`LAUNCHER_RELEASE_KEY`) nur im Launcher-Repo, jeweils nur für Releases vom Branch `main`, nie
+  in einem Repo selbst. Wer nur an das Launcher-Repo kommt, kann kein Spiel-Release signieren.
 - **Quelle:** Das Spiel kommt immer aus den Releases von `devjosh8/mongo-party` (`GAME_REPO` in
   `updater.gd`). Nur `https`. Jedes Ziel einer Weiterleitung wird geprüft: erlaubt sind die
   Releases dieses Repos und GitHubs Ablage `*.githubusercontent.com`. Der Launcher selbst kommt
@@ -37,8 +39,9 @@ Quelle, sondern nur der **Unterschrift** des Herausgebers (Josh).
 | Risiko | Folge |
 |---|---|
 | Joshs GitHub-Konto wird übernommen | Der Angreifer könnte ein fremdes, gültig signiertes Spiel oder einen solchen Launcher veröffentlichen. Schutz: Zwei-Faktor-Anmeldung. |
-| Joshs privater Schlüssel wird gestohlen **und** jemand kann in einem seiner Repos Releases anlegen | Fremdes Spiel oder fremder Launcher könnte verteilt werden. Abhilfe: neuer Schlüssel, neuer Launcher für alle. |
-| Joshs privater Schlüssel geht verloren | Keine Updates mehr, bis alle einen neuen Launcher haben. Deshalb sichern. |
+| Der private **Spiel**-Schlüssel wird gestohlen **und** jemand kann im Spiel-Repo Releases anlegen | Fremdes Spiel könnte verteilt werden. Abhilfe: neuer Schlüssel, neuer Launcher für alle. |
+| Der private **Launcher**-Schlüssel wird gestohlen **und** jemand kann im Launcher-Repo Releases anlegen | Ein fremder Launcher könnte sich verteilen, und der kann am Ende auch das Spiel ersetzen. Der Spiel-Schlüssel selbst bleibt aber sicher. Abhilfe: neuer Schlüssel, neuer Launcher für alle. Schutz: Zwei-Faktor-Anmeldung, Secret nur im Environment `release`. |
+| Ein privater Schlüssel geht verloren | Spiel-Schlüssel: keine Spiel-Updates mehr. Launcher-Schlüssel: keine Selbst-Updates mehr. Beides, bis alle einen neuen Launcher von Hand haben. Deshalb **beide** sichern. |
 | Das GitHub-Konto, aus dem der **Launcher** kommt, wird übernommen | Neue Downloads des Launchers von Hand wären betroffen, denn die Zips prüft dabei niemand (Selbst-Updates prüft der Launcher). Schutz: Zwei-Faktor-Anmeldung. |
 | Jemand mit Zugriff auf Joshs Repo stellt ein altes, echt signiertes Release wieder ein | Wer das Spiel schon hat, behält seine Version. Neue Spieler bekämen die alte. |
 | Windows warnt beim ersten Start (SmartScreen) | Der Launcher hat kein gekauftes Zertifikat. |

@@ -25,6 +25,7 @@ window/stretch/aspect="expand"
 [mongo_party]
 
 update/public_key=""
+update/launcher_public_key=""
 
 [rendering]
 

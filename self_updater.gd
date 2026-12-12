@@ -32,6 +32,7 @@ var _next_beat := 0
 func _init() -> void:
 	repo = LAUNCHER_REPO
 	manifest_game = "mongo-party-launcher"
+	key_setting = "mongo_party/update/launcher_public_key"
 	product = "Launcher"
 
 

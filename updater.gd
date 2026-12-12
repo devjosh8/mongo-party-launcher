@@ -39,6 +39,8 @@ const CLOCK_YEARS := [2026, 2040]
 ## Was dieser Updater lädt (self_updater.gd trägt hier den Launcher ein).
 var repo := GAME_REPO
 var manifest_game := "mongo-party"
+## Projekteinstellung mit dem Prüfschlüssel: Spiel und Launcher haben verschiedene.
+var key_setting := "mongo_party/update/public_key"
 var product := "Spiel"
 
 ## Ergebnis von check(): Manifest-Inhalt (Dictionary) oder leer.
@@ -103,9 +105,10 @@ static func is_allowed_url(url: String, from_repo := GAME_REPO) -> bool:
 	return release.search(parts[0]) != null or storage.search(parts[0]) != null
 
 
-## Öffentlicher Schlüssel (PEM), beim Bauen eingetragen (tools/build_launcher.sh).
-static func public_key_pem() -> String:
-	return str(ProjectSettings.get_setting("mongo_party/update/public_key", ""))
+## Öffentlicher Schlüssel (PEM) für das, was dieser Updater lädt, beim Bauen eingetragen
+## (tools/build_launcher.sh).
+func public_key_pem() -> String:
+	return str(ProjectSettings.get_setting(key_setting, ""))
 
 
 static func platform_key() -> String:
@@ -235,7 +238,7 @@ func _missing_manifest_text(redirects: int) -> String:
 ## Die Datei manifest.json ist ein Umschlag: {"format", "data", "signature"}.
 ## "data" ist das eigentliche Manifest als JSON-Text, "signature" die Base64-Signatur
 ## (RSA, SHA-256) genau dieser Bytes, erstellt mit dem privaten Signierschlüssel von
-## tools/release.sh im Spiel-Repo. Format: README.md, Abschnitt „Manifest-Format“.
+## tools/release.sh im Spiel-Repo (Launcher: tools/sign_launcher.sh, eigener Schlüssel). Format: README.md, Abschnitt „Manifest-Format“.
 func _parse_signed_manifest(text: String) -> bool:
 	var envelope: Variant = JSON.parse_string(text)
 	if not envelope is Dictionary or not envelope.has("data") or not envelope.has("signature"):

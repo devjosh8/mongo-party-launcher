@@ -63,9 +63,11 @@ def patch(path, old, new):
 
 # --- Vorbereitung ----------------------------------------------------------------
 def make_keys():
-    for name in ("key", "evil"):
+    # key: Spiel-Releases, launcher: Launcher-Releases (eigenes Paar), evil: fremd
+    for name in ("key", "launcher", "evil"):
         openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072", "-out", "%s/%s.pem" % (T, name))
     openssl("pkey", "-in", T + "/key.pem", "-pubout", "-out", T + "/pub.pem")
+    openssl("pkey", "-in", T + "/launcher.pem", "-pubout", "-out", T + "/launcher-pub.pem")
     openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Test-CA",
             "-keyout", T + "/ca.key", "-out", T + "/ca.crt")
     openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=github.com", "-keyout", T + "/tls.key", "-out", T + "/tls.csr")
@@ -79,10 +81,18 @@ def make_keys():
                 "-keyout", "%s/ca-%s.key" % (T, ca), "-out", "%s/ca-%s.crt" % (T, ca))
     with open(T + "/san-falsch", "w") as f:
         f.write("subjectAltName=DNS:evil.example.org")
-    for name, ca, days, san in (("paket", "paket", "2", "san"), ("fremd", "fremd", "2", "san"),
-                                ("name", "paket", "2", "san-falsch"), ("abgelaufen", "paket", "-1", "san")):
-        openssl("x509", "-req", "-days", days, "-in", T + "/tls.csr", "-CA", "%s/ca-%s.crt" % (T, ca), "-CAkey",
-                "%s/ca-%s.key" % (T, ca), "-CAcreateserial", "-extfile", "%s/%s" % (T, san), "-out", "%s/tls-%s.crt" % (T, name))
+    # Abgelaufen: OpenSSL bis 3.x mit -days -1, ab 4 nur noch mit festen Daten (die 3.0 nicht kennt)
+    expired = ["-not_before", "20200101000000Z", "-not_after", "20200102000000Z"]
+    for name, ca, days, san in (("paket", "paket", ["-days", "2"], "san"), ("fremd", "fremd", ["-days", "2"], "san"),
+                                ("name", "paket", ["-days", "2"], "san-falsch"), ("abgelaufen", "paket", ["-days", "-1"], "san")):
+        args = ["x509", "-req", "-in", T + "/tls.csr", "-CA", "%s/ca-%s.crt" % (T, ca), "-CAkey", "%s/ca-%s.key" % (T, ca),
+                "-CAcreateserial", "-extfile", "%s/%s" % (T, san), "-out", "%s/tls-%s.crt" % (T, name)]
+        try:
+            openssl(*args, *days)
+        except subprocess.CalledProcessError:
+            if name != "abgelaufen":
+                raise
+            openssl(*args, *expired)
 
 
 def envelope(data, key="key"):
@@ -136,9 +146,11 @@ def static_checks():
     check("Test-Workflow nur mit Leserechten, ohne Secrets und Release",
           "permissions:\n  contents: read\n" in tests and tests.count("permissions:") == 1
           and not re.search(r"secrets\.|push:|gh release|write", tests))
-    check("Workflow ruft build_launcher.sh, Schlüssel nur aus Variable",
-          "tools/build_launcher.sh --public-key" in workflow and "vars.LAUNCHER_PUBLIC_KEY" in workflow
-          and re.findall(r"secrets\.\w+", workflow) == ["secrets.RELEASE_KEY"])
+    check("Workflow ruft build_launcher.sh, beide Schlüssel nur aus Variablen",
+          "tools/build_launcher.sh --public-key" in workflow and "--launcher-key" in workflow
+          and "vars.LAUNCHER_PUBLIC_KEY" in workflow and "vars.LAUNCHER_SELF_PUBLIC_KEY" in workflow)
+    check("Workflow kennt nur den Launcher-Schlüssel als Secret, nie den des Spiels",
+          re.findall(r"secrets\.\w+", workflow) == ["secrets.LAUNCHER_RELEASE_KEY"])
     check("LICENSE ist MIT mit beiden Namen", "Josh (devjosh8) und Niklas Mennigen" in read(ROOT + "/LICENSE"))
     check("project.godot im Repo ohne Schlüssel", "BEGIN" not in read(ROOT + "/project.godot"))
     files = sh("git", "ls-files", "-co", "--exclude-standard", cwd=ROOT).stdout.split("\n")
@@ -198,11 +210,18 @@ def build(gh):
     with open(src + "/assets/ca-bundle.crt", "a", encoding="utf-8") as f:
         f.write(read(T + "/ca-paket.crt"))
     tool = src + "/tools/build_launcher.sh"
-    r = sh(tool, "--public-key", T + "/key.pem")
+    r = sh(tool, "--public-key", T + "/key.pem", "--launcher-key", T + "/launcher-pub.pem")
     check("privater Schlüssel beim Bauen abgelehnt", r.returncode != 0 and "kein öffentlicher Schlüssel" in r.stderr, r.stderr)
+    r = sh(tool, "--public-key", T + "/pub.pem", "--launcher-key", T + "/launcher.pem")
+    check("privater Launcher-Schlüssel beim Bauen abgelehnt", r.returncode != 0 and "kein öffentlicher Schlüssel" in r.stderr, r.stderr)
     r = sh(tool)
     check("Bauen ohne Schlüssel abgelehnt", r.returncode != 0, r.stdout)
     r = sh(tool, "--public-key", T + "/pub.pem")
+    check("Bauen ohne Launcher-Schlüssel abgelehnt", r.returncode != 0 and "--launcher-key" in r.stderr, r.stderr)
+    r = sh(tool, "--public-key", T + "/pub.pem", "--launcher-key", T + "/pub.pem")
+    check("Bauen mit demselben Schlüssel für Spiel und Launcher abgelehnt",
+          r.returncode != 0 and "verschiedene Schlüssel" in r.stderr, r.stderr)
+    r = sh(tool, "--public-key", T + "/pub.pem", "--launcher-key", T + "/launcher-pub.pem")
     zips = [src + "/build/MongoPartyLauncher-%s.zip" % p for p in ("Linux", "Windows")]
     check("Launcher gebaut (Linux und Windows)", r.returncode == 0 and all(map(os.path.isfile, zips)), r.stdout + r.stderr)
     with zipfile.ZipFile(zips[0]) as z:
@@ -269,17 +288,20 @@ def package(folder):
     for name in zips:
         shutil.copy(src + "/build/" + name, "%s/alt-%s" % (folder, name))
     patch(src + "/project.godot", 'config/version="%s"' % old, 'config/version="%s"' % new)
-    r = sh(src + "/tools/build_launcher.sh", "--public-key", T + "/pub.pem")
+    r = sh(src + "/tools/build_launcher.sh", "--public-key", T + "/pub.pem", "--launcher-key", T + "/launcher-pub.pem")
     check("Launcher %s als Update gebaut" % new, r.returncode == 0, r.stdout + r.stderr)
 
     def sign(key):
-        return sh(src + "/tools/sign_launcher.sh", env={**os.environ, "MONGO_PARTY_KEY": T + "/%s.pem" % key})
+        return sh(src + "/tools/sign_launcher.sh", env={**os.environ, "LAUNCHER_KEY": T + "/%s.pem" % key})
     r = sign("evil")
     check("Signieren mit fremdem Schlüssel bricht ab", r.returncode != 0 and "passt nicht" in r.stderr
           and not os.path.exists(src + "/build/manifest.json"), r.stderr)
-    r = sign("pub")
-    check("Signieren mit öffentlichem Schlüssel bricht ab", r.returncode != 0, r.stderr)
     r = sign("key")
+    check("Signieren mit dem Schlüssel des Spiels bricht ab", r.returncode != 0 and "Schlüssel des Spiels" in r.stderr
+          and not os.path.exists(src + "/build/manifest.json"), r.stderr)
+    r = sign("launcher-pub")
+    check("Signieren mit öffentlichem Schlüssel bricht ab", r.returncode != 0, r.stderr)
+    r = sign("launcher")
     check("Launcher-Manifest signiert, kein Schlüssel darin", r.returncode == 0
           and "KEY" not in read(src + "/build/manifest.json"), r.stdout + r.stderr)
     for name in zips + ["manifest.json"]:
@@ -312,12 +334,12 @@ def two_files(folder):
     # Windows kann eine Exe, die eben noch lief, nicht löschen und damit auch nicht ersetzen.
     patch(src + "/self_updater.gd", "	for attempt in 10:\n",
           '	if to.ends_with("Launcher.x86_64") and FileAccess.file_exists(to):\n		return false\n	for attempt in 10:\n')
-    r = sh(src + "/tools/build_launcher.sh", "--public-key", T + "/pub.pem")
+    r = sh(src + "/tools/build_launcher.sh", "--public-key", T + "/pub.pem", "--launcher-key", T + "/launcher-pub.pem")
     check("Launcher mit getrennter Pck gebaut", r.returncode == 0, r.stdout + r.stderr)
     package(folder)
 
 
-def launcher_release(gh, version, meta=None, entry=None, key="key", tamper=None):
+def launcher_release(gh, version, meta=None, entry=None, key="launcher", tamper=None):
     """Launcher-Release mit einem Paket, das nie eingerichtet werden darf."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
@@ -371,6 +393,8 @@ def launcher_refused(gh):
     gh.mode = ""
     launcher_release(gh, "9.0.0", key="evil")
     case("falsche Unterschrift", "nicht korrekt signiert")
+    launcher_release(gh, "9.0.0", key="key")
+    case("mit dem Schlüssel des Spiels signiert", "nicht korrekt signiert")
     launcher_release(gh, "9.0.0", tamper=lambda f: f.update({"manifest.json": f["manifest.json"].replace(b"9.0.0", b"9.0.1")}))
     case("nachträglich verändertes Manifest", "nicht korrekt signiert")
     launcher_release(gh, "9.0.0", tamper=lambda f: f.update({"manifest.json": b"<html>"}))
@@ -407,6 +431,8 @@ def launcher_refused(gh):
     gh.launcher = {}
     release(gh, "1.1.0", meta={"game": "mongo-party-launcher"})
     check("Launcher-Manifest statt Spiel-Manifest abgelehnt", p.run().error("passen nicht", "1.0.0"), p.out)
+    release(gh, "1.1.0", key="launcher")
+    check("Spiel-Release mit dem Launcher-Schlüssel signiert abgelehnt", p.run().error("nicht korrekt signiert", "1.0.0"), p.out)
 
 
 def online(gh):

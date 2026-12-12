@@ -9,8 +9,8 @@ aktuell und startet es.
 **[Neueste Version auf der Releases-Seite](https://github.com/devjosh8/mongo-party-launcher/releases/latest)**
 (direkt: [Windows](https://github.com/devjosh8/mongo-party-launcher/releases/download/latest/MongoPartyLauncher-Windows.zip),
 [Linux](https://github.com/devjosh8/mongo-party-launcher/releases/download/latest/MongoPartyLauncher-Linux.zip)).
-Zip entpacken und starten. In den Release-Notizen steht der Fingerabdruck des eingebauten
-Prüfschlüssels.
+Zip entpacken und starten. In den Release-Notizen stehen die Fingerabdrücke der beiden
+eingebauten Prüfschlüssel (Spiel und Launcher).
 
 ## Was er tut
 
@@ -80,7 +80,7 @@ Release mit dem Tag `v<version>` an, mit drei Dateien:
 | `platforms` | `linux` und `windows`, je `file` (Dateiname im Release), `size` (Bytes), `sha256` (hex), `executable` (Startdatei im Zip) |
 
 Das **Launcher-Release** `latest` enthält ebenso ein `manifest.json` (`tools/sign_launcher.sh`),
-gleicher Umschlag, gleicher Schlüssel. Unterschiede: `game` ist `"mongo-party-launcher"`,
+gleicher Umschlag, aber mit einem **eigenen Schlüssel** (siehe „Bauen“). Unterschiede: `game` ist `"mongo-party-launcher"`,
 `platforms.windows` hat zusätzlich `folder` (Ordner im Zip), `notes`, `min_launcher_version` und
 `game_port` fehlen.
 
@@ -94,20 +94,40 @@ Veröffentlicht wird automatisch: `.github/workflows/release.yml` baut bei jedem
 **`latest`**. Verteilte Launcher aktualisieren sich darauf, sobald die Version in `project.godot`
 höher ist.
 
-Einmalig nötig: Repository-Variable `LAUNCHER_PUBLIC_KEY` (Settings → Secrets and variables →
-Actions → Variables) mit dem **öffentlichen** Schlüssel. Josh gibt ihn im Spiel-Repo mit
-`tools/release.sh --public-key` aus. Ohne die Variable bricht der Workflow ab.
+Es gibt **zwei Schlüsselpaare**: eins für Spiel-Releases (privat nur im Spiel-Repo und bei Josh)
+und eins für Launcher-Releases (privat nur im Launcher-Repo und bei Josh). Wer das Launcher-Repo
+betreut, kommt so nie an den Schlüssel des Spiels. Der Launcher prüft jedes Update nur mit dem
+passenden öffentlichen Schlüssel; Bauen und Signieren brechen ab, wenn beide gleich sind oder
+vertauscht werden.
 
-Ebenfalls einmalig: Secret `RELEASE_KEY` im Environment `release` (Settings → Environments, nur
-Branch `main` erlauben) mit demselben **privaten** Schlüssel wie im Spiel-Repo. Damit signiert der
-Workflow `manifest.json`. Fehlt das Secret, erscheint das Release ohne Manifest (Warnung im
-Workflow) und kein Launcher aktualisiert sich. Passt es nicht zu `LAUNCHER_PUBLIC_KEY`, bricht der
-Workflow vor dem Hochladen ab.
+Einmalig nötig (Settings → Secrets and variables → Actions → Variables), ohne sie bricht der
+Workflow ab:
+
+| Variable | Inhalt |
+|---|---|
+| `LAUNCHER_PUBLIC_KEY` | **öffentlicher** Schlüssel der Spiel-Releases; Josh gibt ihn im Spiel-Repo mit `tools/release.sh --public-key` aus |
+| `LAUNCHER_SELF_PUBLIC_KEY` | **öffentlicher** Schlüssel der Launcher-Releases |
+
+Ebenfalls einmalig: Secret `LAUNCHER_RELEASE_KEY` im Environment `release` (Settings →
+Environments, nur Branch `main` erlauben) mit dem **privaten** Launcher-Schlüssel. Damit signiert
+der Workflow `manifest.json`. Fehlt das Secret, erscheint das Release ohne Manifest (Warnung im
+Workflow) und kein Launcher aktualisiert sich. Passt es nicht zu `LAUNCHER_SELF_PUBLIC_KEY` oder
+ist es der Schlüssel des Spiels, bricht der Workflow vor dem Hochladen ab. Der private Schlüssel
+des Spiels gehört nicht hierher, auch nicht als Secret.
+
+Launcher-Schlüssel erzeugen (einmal, danach sicher aufbewahren wie den des Spiels):
+
+```bash
+mkdir -p ~/.config/mongo-party && (umask 077; openssl genpkey -algorithm RSA \
+  -pkeyopt rsa_keygen_bits:4096 -out ~/.config/mongo-party/launcher_key.pem)
+openssl pkey -in ~/.config/mongo-party/launcher_key.pem -pubout   # -> LAUNCHER_SELF_PUBLIC_KEY
+```
 
 Lokal (Godot 4.7.2 mit Export-Vorlagen, `python3`, `openssl`):
 
 ```bash
-tools/build_launcher.sh --public-key public_key.pem
+tools/build_launcher.sh --public-key public_key.pem --launcher-key launcher_public_key.pem
+LAUNCHER_KEY=~/.config/mongo-party/launcher_key.pem tools/sign_launcher.sh   # nur für ein Selbst-Update
 ```
 
 Nach einer Änderung die Version in `project.godot` (`application/config/version`) erhöhen.
